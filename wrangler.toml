@@ -1,6 +1,6 @@
 name = "twp-cf"
 main = "index.js"
-compatibility_date = "2025-01-01"
+compatibility_date = "2026-01-01"
 
 # PROXY_SECRET is NOT set here on purpose.
 # Set it as a secret before deploying:
@@ -15,6 +15,8 @@ SESSION_TTL_SECONDS = "300"
 MAX_STREAMS = "6"
 DIAGNOSTICS = "0"
 APP_VERSION = "1.1.0"
+# Durable Object placement: weur = near Telegram DC2/DC4 (Amsterdam)
+DO_LOCATION_HINT = "weur"
 
 [[durable_objects.bindings]]
 name = "SESSIONS"

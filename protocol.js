@@ -26,7 +26,7 @@ export const HEADER_SIZE = 8;
 export const MAX_PAYLOAD = 1024 * 1024;
 export const MAX_BATCH_FRAMES = 4096;
 export const INITIAL_WINDOW = 4 * 1024 * 1024;
-export const DATA_CHUNK = 64 * 1024;
+export const DATA_CHUNK = 256 * 1024;
 export const MAX_WS_MESSAGE = 2 * 1024 * 1024;
 export const MAX_REASON_BYTES = 64;
 

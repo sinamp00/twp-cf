@@ -13,7 +13,7 @@ export class AesCtrStream {
     const out = new Uint8Array(src.length); let pos = 0;
     if (this.spare.length) {
       const n = Math.min(this.spare.length, src.length);
-      for (let i=0;i<n;i++) out[i] = src[i] ^ this.spare[i];
+      xorInto(out, 0, src, 0, this.spare, 0, n);
       this.spare = this.spare.subarray(n); pos = n;
     }
     if (pos < src.length) {
@@ -22,11 +22,31 @@ export class AesCtrStream {
       const key = await this.keyPromise;
       const ks = new Uint8Array(await crypto.subtle.encrypt({name:"AES-CTR",counter:this.counter,length:128}, key, zeros));
       addBlocks(this.counter, blocks);
-      for (let i=0;i<need;i++) out[pos+i] = src[pos+i] ^ ks[i];
+      xorInto(out, pos, src, pos, ks, 0, need);
       if (need < ks.length) this.spare = ks.subarray(need);
     }
     return out;
   }
+}
+
+// Word-at-a-time XOR; falls back to bytes for unaligned heads/tails.
+function xorInto(out, outOff, a, aOff, b, bOff, length) {
+  let i = 0;
+  const align = (4 - ((out.byteOffset + outOff) & 3)) & 3;
+  if (align && length > align &&
+      ((a.byteOffset + aOff + align) & 3) === 0 && ((b.byteOffset + bOff + align) & 3) === 0) {
+    for (; i < align; i++) out[outOff + i] = a[aOff + i] ^ b[bOff + i];
+  }
+  if (((out.byteOffset + outOff + i) & 3) === 0 &&
+      ((a.byteOffset + aOff + i) & 3) === 0 && ((b.byteOffset + bOff + i) & 3) === 0) {
+    const words = (length - i) >> 2;
+    const ow = new Uint32Array(out.buffer, out.byteOffset + outOff + i, words);
+    const aw = new Uint32Array(a.buffer, a.byteOffset + aOff + i, words);
+    const bw = new Uint32Array(b.buffer, b.byteOffset + bOff + i, words);
+    for (let w = 0; w < words; w++) ow[w] = aw[w] ^ bw[w];
+    i += words << 2;
+  }
+  for (; i < length; i++) out[outOff + i] = a[aOff + i] ^ b[bOff + i];
 }
 
 function addBlocks(counter, blocks) {

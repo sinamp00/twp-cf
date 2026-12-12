@@ -126,7 +126,7 @@ async function route(request, env) {
     if (request.method === "DELETE") {
       const token = bearer(request);
       if (!(await verifySessionToken(env, expectedHost, token))) return camouflage();
-      const stub = env.SESSIONS.get(env.SESSIONS.idFromName(token));
+      const stub = sessionStub(env, token);
       await stub.fetch("https://session/internal/close", { method: "POST" });
       return new Response(null, { status: 204, headers: noStore() });
     }
@@ -137,7 +137,7 @@ async function route(request, env) {
     if (!isHello(hello)) return camouflage();
 
     const sessionToken = await createSessionToken(env, expectedHost);
-    const stub = env.SESSIONS.get(env.SESSIONS.idFromName(sessionToken));
+    const stub = sessionStub(env, sessionToken);
     const init = await stub.fetch("https://session/internal/init", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -164,7 +164,7 @@ async function route(request, env) {
     const protocol = protocols.find((v) => v.startsWith("tproxy-v1."));
     const token = protocol?.slice("tproxy-v1.".length);
     if (!(await verifySessionToken(env, expectedHost, token))) return camouflage();
-    const stub = env.SESSIONS.get(env.SESSIONS.idFromName(token));
+    const stub = sessionStub(env, token);
     return stub.fetch("https://session/internal/ws", {
       headers: { Upgrade: "websocket", "X-TProxy-Protocol": protocol },
     });
@@ -175,6 +175,13 @@ async function route(request, env) {
   }
 
   return camouflage();
+}
+
+// Pin sessions near Telegram's Amsterdam DCs (DC2/DC4) instead of wherever
+// the first request happens to land. Override with DO_LOCATION_HINT var.
+function sessionStub(env, token) {
+  const hint = String(env.DO_LOCATION_HINT || "weur");
+  return env.SESSIONS.get(env.SESSIONS.idFromName(token), { locationHint: hint });
 }
 
 function decoyResponse() {
