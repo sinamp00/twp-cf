@@ -8,45 +8,38 @@ export class AesCtrStream {
     this.counter = new Uint8Array(ivBytes);
     this.spare = new Uint8Array();
   }
+  // Callers must await each crypt() before starting the next one on the same
+  // stream (CTR position). The data is encrypted natively by WebCrypto: no
+  // zero-filled keystream buffer and no JavaScript XOR loop over the bulk.
   async crypt(input) {
     const src = input instanceof Uint8Array ? input : new Uint8Array(input);
-    const out = new Uint8Array(src.length); let pos = 0;
-    if (this.spare.length) {
-      const n = Math.min(this.spare.length, src.length);
-      xorInto(out, 0, src, 0, this.spare, 0, n);
-      this.spare = this.spare.subarray(n); pos = n;
+    const n = src.length;
+    if (!n) return new Uint8Array();
+    // 1) Finish a partially used keystream block (at most 15 bytes).
+    const head = Math.min(this.spare.length, n);
+    let headOut = null;
+    if (head) {
+      headOut = new Uint8Array(head);
+      for (let i = 0; i < head; i++) headOut[i] = src[i] ^ this.spare[i];
+      this.spare = this.spare.subarray(head);
+      if (head === n) return headOut;
     }
-    if (pos < src.length) {
-      const need = src.length - pos, blocks = Math.ceil(need / 16);
-      const zeros = new Uint8Array(blocks * 16);
-      const key = await this.keyPromise;
-      const ks = new Uint8Array(await crypto.subtle.encrypt({name:"AES-CTR",counter:this.counter,length:128}, key, zeros));
-      addBlocks(this.counter, blocks);
-      xorInto(out, pos, src, pos, ks, 0, need);
-      if (need < ks.length) this.spare = ks.subarray(need);
-    }
+    // 2) Encrypt the rest in one native call. A ragged tail is zero-padded to
+    //    a whole block; the cipher of that zero padding is exactly the unused
+    //    keystream, kept for the next call.
+    const rest = head ? src.subarray(head) : src;
+    const blocks = Math.ceil(rest.length / 16), padded = blocks * 16;
+    let body = rest;
+    if (padded !== rest.length) { body = new Uint8Array(padded); body.set(rest); }
+    const key = this.key || (this.key = await this.keyPromise);
+    const enc = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-CTR", counter: this.counter, length: 128 }, key, body));
+    addBlocks(this.counter, blocks);
+    this.spare = padded !== rest.length ? enc.slice(rest.length) : new Uint8Array();
+    if (!headOut) return padded === rest.length ? enc : enc.subarray(0, rest.length);
+    const out = new Uint8Array(n);
+    out.set(headOut); out.set(enc.subarray(0, rest.length), head);
     return out;
   }
-}
-
-// Word-at-a-time XOR; falls back to bytes for unaligned heads/tails.
-function xorInto(out, outOff, a, aOff, b, bOff, length) {
-  let i = 0;
-  const align = (4 - ((out.byteOffset + outOff) & 3)) & 3;
-  if (align && length > align &&
-      ((a.byteOffset + aOff + align) & 3) === 0 && ((b.byteOffset + bOff + align) & 3) === 0) {
-    for (; i < align; i++) out[outOff + i] = a[aOff + i] ^ b[bOff + i];
-  }
-  if (((out.byteOffset + outOff + i) & 3) === 0 &&
-      ((a.byteOffset + aOff + i) & 3) === 0 && ((b.byteOffset + bOff + i) & 3) === 0) {
-    const words = (length - i) >> 2;
-    const ow = new Uint32Array(out.buffer, out.byteOffset + outOff + i, words);
-    const aw = new Uint32Array(a.buffer, a.byteOffset + aOff + i, words);
-    const bw = new Uint32Array(b.buffer, b.byteOffset + bOff + i, words);
-    for (let w = 0; w < words; w++) ow[w] = aw[w] ^ bw[w];
-    i += words << 2;
-  }
-  for (; i < length; i++) out[outOff + i] = a[aOff + i] ^ b[bOff + i];
 }
 
 function addBlocks(counter, blocks) {

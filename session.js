@@ -6,6 +6,8 @@ export const LIMITS = Object.freeze({
   itemCost: 256,
   ingressBytes: 8 * 1024 * 1024,
   ingressItems: 128,
+  // Floor only: the real cap is streams x streamBytes (see uplinkLimit),
+  // because flow control lets every stream fill its whole window at once.
   uplinkBytes: 8 * 1024 * 1024,
   uplinkItems: 8192,
   streamBytes: INITIAL_WINDOW + 1024 * 1024,
@@ -16,6 +18,9 @@ export const LIMITS = Object.freeze({
   connectTimeout: 10000,
   writeTimeout: 30000,
 });
+
+// Downlink TCP read size (bytes). Capped per frame by DATA_CHUNK and credit.
+const READ_BUFFER = 128 * 1024;
 
 // The Workers entrypoint supplies cloudflare:sockets.connect. Keeping the
 // transport injectable lets tests exercise real framing/crypto with fake I/O.
@@ -37,6 +42,9 @@ export class RelaySession {
     this.ingressBytes = 0;
     this.ingressItems = 0;
     this.uplinkBytes = 0;
+    // A stream that stays inside its flow-control window must never be killed
+    // for memory: otherwise parallel uploads drop each other.
+    this.uplinkLimit = Math.max(LIMITS.uplinkBytes, this.maxStreams * LIMITS.streamBytes);
     this.uplinkItems = 0;
     this.downlinkBytes = 0;
     this.downlinkItems = 0;
@@ -165,7 +173,7 @@ export class RelaySession {
     if (!length || length > stream.receiveWindow) return this.protocolError("invalid_data_window");
     const cost = length + HEADER_SIZE + LIMITS.itemCost;
     if (stream.pendingBytes + cost > LIMITS.streamBytes || stream.pendingItems >= LIMITS.streamItems ||
-        this.uplinkBytes + cost > LIMITS.uplinkBytes || this.uplinkItems >= LIMITS.uplinkItems) {
+        this.uplinkBytes + cost > this.uplinkLimit || this.uplinkItems >= LIMITS.uplinkItems) {
       this.trace("uplink_queue_limit", { streamId: stream.id });
       return this.closeStream(stream.id, true);
     }
@@ -190,8 +198,27 @@ export class RelaySession {
       while (!stream.closed && !this.closed && stream.queueHead < stream.queue.length) {
         const item = stream.queue[stream.queueHead];
         stream.queue[stream.queueHead++] = null;
-        try { await this.writeStream(stream, item.payload); }
-        finally { this.releaseWrite(stream, item); }
+        // Once the Telegram socket is up, merge the small DATA frames that
+        // queued meanwhile: one decrypt + one encrypt + one TCP write and one
+        // WINDOW frame instead of one of each per frame.
+        const batch = [item];
+        let size = item.payload.length;
+        if (stream.writer) {
+          while (stream.queueHead < stream.queue.length) {
+            const next = stream.queue[stream.queueHead];
+            if (size + next.payload.length > DATA_CHUNK) break;
+            stream.queue[stream.queueHead++] = null;
+            batch.push(next); size += next.payload.length;
+          }
+        }
+        let payload = item.payload;
+        if (batch.length > 1) {
+          payload = new Uint8Array(size);
+          let at = 0;
+          for (const part of batch) { payload.set(part.payload, at); at += part.payload.length; }
+        }
+        try { await this.writeStream(stream, payload); }
+        finally { for (const part of batch) this.releaseWrite(stream, part); }
         if (stream.queueHead === stream.queue.length) { stream.queue = []; stream.queueHead = 0; }
         else if (stream.queueHead >= 64) { stream.queue = stream.queue.slice(stream.queueHead); stream.queueHead = 0; }
       }
@@ -326,12 +353,22 @@ export class RelaySession {
   }
 
   async readStream(stream) {
-    const reader = stream.socket.readable.getReader();
+    // A BYOB reader with a large buffer returns whatever has arrived (up to
+    // READ_BUFFER) in one piece, so bulk downloads become fewer, larger frames:
+    // fewer crypto calls and WebSocket messages per megabyte.
+    let reader, buffer = null;
+    try {
+      reader = stream.socket.readable.getReader({ mode: "byob" });
+      buffer = new ArrayBuffer(READ_BUFFER);
+    } catch {
+      reader = stream.socket.readable.getReader();
+    }
     try {
       while (await this.waitDownlink(stream)) {
-        const { value, done } = await reader.read();
+        const { value, done } = buffer ? await reader.read(new Uint8Array(buffer)) : await reader.read();
         if (done || stream.closed || this.closed) break;
         const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
+        if (buffer) buffer = bytes.buffer; // Reuse after this chunk is fully encrypted.
         let offset = 0;
         while (offset < bytes.length && await this.waitDownlink(stream)) {
           // Recheck after await: another stream may have consumed shared capacity.

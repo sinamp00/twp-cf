@@ -132,6 +132,7 @@ The following settings are defined in `wrangler.toml`. Store `PROXY_SECRET` with
 | `PROXY_SECRET` | None | Required. 32 lowercase hexadecimal characters, or `dd` followed by 32 lowercase hexadecimal characters. |
 | `SESSION_TTL_SECONDS` | `300` | Bootstrap session lifetime, from 30 to 600 seconds. |
 | `MAX_STREAMS` | `6` | Maximum concurrent streams per session. The supported configuration range is 1–6 because a Durable Object has a practical budget of approximately six concurrent TCP sockets. The Wizard currently submits `64` in its deployment metadata, but the Worker clamps it to the supported maximum of `6`; the effective limit is still six. |
+| `MAX_SHARDS` | `4` | How many sessions (Durable Objects) the bridge page may spread one Telegram connection over, from 1 to 8. Usable concurrent streams are `MAX_STREAMS × MAX_SHARDS` (24 by default), and the encryption work is shared between them. Extra sessions are opened only when the existing ones are busy and close after 30 seconds without streams. Set `1` for the old single-session behaviour. |
 | `DIAGNOSTICS` | `0` | Set to `1` to enable diagnostic logs. |
 
 Do not put `PROXY_SECRET` under `[vars]` or commit it to the repository.
@@ -204,7 +205,8 @@ Made with ❤️ by MHDLabs.
 
 ## ⚠️ Limits and Practical Notes
 
-- Each Durable Object has a practical budget of approximately **6 concurrent TCP sockets**.
+- Each Durable Object has a practical budget of approximately **6 concurrent TCP sockets**. The bridge page works around this by opening up to `MAX_SHARDS` sessions under load.
+- On the Free plan, Durable Object duration is limited per day. Every open session counts, so lower `MAX_SHARDS` if you hit that limit.
 - Cloudflare Free plan has duration and fairness limits; a Paid plan may be more suitable for sustained use.
 - This is an MTProto proxy for Telegram, not a general-purpose VPN.
 - Health endpoint: `GET /health` returns JSON containing `version`.

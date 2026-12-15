@@ -114,13 +114,13 @@ async function route(request, env) {
       return camouflage();
     }
     const bootstrap = await createBootstrap(env, request.headers.get("CF-Connecting-IP") || "");
-    return bridgePage(expectedHost, bootstrap);
+    return bridgePage(expectedHost, bootstrap, bridgeLimits(env));
   }
 
   if (url.pathname === "/api/v1/session") {
     if (request.headers.has("Cookie")) return camouflage();
     const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-    if (request.method === "POST" && !(await allowSession(clientIp))) {
+    if (request.method === "POST" && !(await allowSession(clientIp, 30 * bridgeLimits(env).maxShards))) {
       return new Response("rate limited", { status: 429, headers: noStore() });
     }
     if (request.method === "DELETE") {
@@ -203,15 +203,21 @@ function camouflage() {
 }
 
 
+// Streams per session (Durable Object TCP budget) and how many sessions the
+// bridge may spread one Telegram connection over.
+function bridgeLimits(env) {
+  return { maxStreams: clampInt(env.MAX_STREAMS, 1, 6, 6), maxShards: clampInt(env.MAX_SHARDS, 1, 8, 4) };
+}
+
 /** Soft per-IP session create limit via Cache API (best-effort on Free plan). */
-async function allowSession(ip) {
+async function allowSession(ip, limit = 30) {
   try {
     const key = new Request(`https://twp-cf.rate/${encodeURIComponent(ip)}`);
     const cache = caches.default;
     const hit = await cache.match(key);
     let count = 0;
     if (hit) count = Number.parseInt(await hit.text(), 10) || 0;
-    if (count >= 30) return false;
+    if (count >= limit) return false;
     await cache.put(
       key,
       new Response(String(count + 1), { headers: { "Cache-Control": "max-age=60" } })

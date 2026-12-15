@@ -13,8 +13,12 @@ compatibility_date = "2026-01-01"
 SESSION_TTL_SECONDS = "300"
 # Cloudflare Durable Object practical concurrent TCP socket budget is ~6.
 MAX_STREAMS = "6"
+# The bridge spreads one Telegram connection over up to this many sessions
+# (each its own Durable Object), so the usable stream count is
+# MAX_STREAMS x MAX_SHARDS. Extra sessions open only under load.
+MAX_SHARDS = "4"
 DIAGNOSTICS = "0"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 # Durable Object placement: weur = near Telegram DC2/DC4 (Amsterdam)
 DO_LOCATION_HINT = "weur"
 
